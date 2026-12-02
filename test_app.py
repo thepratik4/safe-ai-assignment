@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from app import _alert, _service_rollups, _summary, load_usage
+from app import _alert, _alert_with_status, _service_rollups, _summary, build_usage_payload, load_usage
 
 
 class UsageDataTests(unittest.TestCase):
@@ -53,6 +53,35 @@ class UsageDataTests(unittest.TestCase):
         rollup = _service_rollups(rows)[0]
         self.assertEqual(rollup["cost_usd"], 0)
         self.assertEqual(rollup["invalid_cost_days"], 1)
+
+    def test_alert_status_distinguishes_short_window_from_healthy(self):
+        short = [{"date": f"2026-10-{day:02d}", "service": "auth-api", "requests": 1000,
+                  "errors": 2, "p95_ms": 90, "cost_usd": 10} for day in range(1, 7)]
+        alert, status = _alert_with_status(short)
+        self.assertIsNone(alert)
+        self.assertEqual(status, "insufficient_window")
+
+        steady = [{"date": f"2026-10-{day:02d}", "service": "auth-api", "requests": 1000,
+                   "errors": 2, "p95_ms": 90, "cost_usd": 10} for day in range(1, 15)]
+        alert, status = _alert_with_status(steady)
+        self.assertIsNone(alert)
+        self.assertEqual(status, "healthy")
+
+    def test_build_usage_payload_filters_by_service_date_and_search(self):
+        rows = [
+            {"date": "2026-10-01", "service": "search", "region": "ap-southeast-1", "requests": 200, "errors": 2, "p95_ms": 200, "cost_usd": 10},
+            {"date": "2026-10-02", "service": "search", "region": "ap-southeast-1", "requests": 300, "errors": 6, "p95_ms": 240, "cost_usd": 12},
+            {"date": "2026-10-02", "service": "reports", "region": "eu-west-1", "requests": 50, "errors": 1, "p95_ms": 900, "cost_usd": 8},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "usage.json"
+            path.write_text(json.dumps(rows), encoding="utf-8")
+            payload = build_usage_payload({"start": ["2026-10-02"], "end": ["2026-10-02"], "search": ["EU-WEST"]}, path=path)
+
+        self.assertEqual(payload["returned"], 1)
+        self.assertEqual(payload["service_rollups"][0]["service"], "reports")
+        self.assertEqual(payload["alert_status"], "insufficient_window")
+        self.assertEqual(payload["summary"]["requests"], 50)
 
 
 if __name__ == "__main__":
